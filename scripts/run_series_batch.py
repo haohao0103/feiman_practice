@@ -31,6 +31,10 @@ def main():
     ap.add_argument("--intensity", type=int, default=3)
     ap.add_argument("--notes", default="")
     ap.add_argument("--limit", type=int, default=0, help="最多处理几集（0=不限）")
+    ap.add_argument("--count", type=int, default=0,
+                    help="本次最多处理几个**未完成**的集（0=不限）。"
+                         "★ 沙箱会回收后台进程（实测约 40 分钟），所以分批跑："
+                         "每批跑几个就退出，再起下一批，已完成的会自动跳过。")
     ap.add_argument("--interval", type=int, default=10, help="每集之间的间隔秒（防风控）")
     ap.add_argument("--log", default="", help="日志文件（默认只打 stdout）")
     args = ap.parse_args()
@@ -40,9 +44,25 @@ def main():
         return 2
 
     cfg = cfgmod.load()
+    # 先展开合集 → 算出"还没产物的集" → 本次只取前 --count 个（其余留给下一批）
+    bvids = []
+    if args.count > 0:
+        from webapp.core import series as series_mod
+        info = series_mod.expand_series(args.url)
+        out_root = os.path.join(cfg["outputs_dir"],
+                                f"合集_{info.get('series_id') or 'x'}")
+        todo = [e for e in info["episodes"]
+                if not os.path.exists(os.path.join(
+                    out_root, f"{e['index']:02d}_{e['bvid']}", "讲课稿.md"))]
+        print(f"[batch] 共 {info['total']} 集，未完成 {len(todo)} 集；"
+              f"本次取前 {min(args.count, len(todo))} 集")
+        bvids = [e["bvid"] for e in todo[:args.count]]
+        if not bvids:
+            print("[batch] 没有待处理的集，全部已完成")
+            return 0
     params = {"url": args.url, "style": args.style,
               "intensity": args.intensity, "notes": args.notes,
-              "bvids": [], "limit": args.limit}
+              "bvids": bvids, "limit": args.limit}
 
     task = jobs.create_task(cfg, "series_to_script", params)
     tid = task["id"]
