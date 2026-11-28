@@ -169,8 +169,15 @@ print("TRANSCRIBE_DONE %d %.1f" % (n, time.time()-t1), flush=True)
 '''
 
 
-def run_asr(cfg, wav, out_txt, log=None, workdir=None, progress_cb=None):
-    """本地离线 ASR（faster-whisper）。progress_cb(frac 0~1) 用于上报转写过程进度。"""
+def run_asr(cfg, wav, out_txt, log=None, workdir=None, progress_cb=None,
+            retries=1):
+    """本地离线 ASR（faster-whisper）。progress_cb(frac 0~1) 用于上报转写过程进度。
+
+    ★ 重试：实测偶发「ASR rc=1 / 0.7s」—— 挂在模型加载（内存压力 / 缓存锁冲突），
+      手动重跑完全正常 → 瞬时失败，重试一次即可。
+    ★ 失败时把子进程输出（traceback）带进异常 —— 旧实现把 stderr 吞了，
+      只剩一个光秃秃的 rc=1（静默失败）。
+    """
     if not workdir:
         workdir = os.path.dirname(os.path.abspath(wav)) or cfg["work_dir"]
     os.makedirs(workdir, exist_ok=True)
@@ -185,31 +192,48 @@ def run_asr(cfg, wav, out_txt, log=None, workdir=None, progress_cb=None):
         fh.write(body)
     env = dict(os.environ)
     env["HF_ENDPOINT"] = cfg["hf_endpoint"]
-    t0 = time.time()
-    last_p = -1.0
-    proc = subprocess.Popen([cfg["python_asr"], script, wav, out_txt],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors="replace", env=env, bufsize=1)
-    with proc.stdout:
-        for line in proc.stdout:
-            line = line.strip()
-            if line.startswith("PROGRESS "):
-                try:
-                    p = float(line.split()[1])
-                    if progress_cb and abs(p - last_p) >= 0.0:
-                        progress_cb(p)
-                        last_p = p
-                except (ValueError, IndexError):
-                    pass
-            elif line.startswith("MODEL_LOADED") or line.startswith("TRANSCRIBE_DONE"):
-                if log:
-                    log(f"  ASR {line}")
-    rc = proc.wait(timeout=7200)
-    if log:
-        log(f"  ASR rc={rc} {time.time()-t0:.1f}s")
-    if rc != 0 or not os.path.exists(out_txt):
-        raise RuntimeError(f"ASR 失败 rc={rc}")
-    return out_txt
+
+    last_err = None
+    for attempt in range(retries + 1):
+        if attempt:
+            if log:
+                log(f"  ASR 失败，重试第 {attempt} 次（等 8 秒让模型缓存锁释放）")
+            time.sleep(8)
+        t0 = time.time()
+        last_p = -1.0
+        proc = subprocess.Popen([cfg["python_asr"], script, wav, out_txt],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace", env=env, bufsize=1)
+        # ★ 收集**所有**非预期输出（traceback / 报错行）——
+        #   旧实现只认 PROGRESS / MODEL_LOADED / TRANSCRIBE_DONE 三种行，
+        #   其它一律丢弃 → ASR 失败时 rc=1 却看不到任何原因（静默失败）。
+        other = []
+        with proc.stdout:
+            for line in proc.stdout:
+                line = line.strip()
+                if line.startswith("PROGRESS "):
+                    try:
+                        p = float(line.split()[1])
+                        if progress_cb and abs(p - last_p) >= 0.0:
+                            progress_cb(p)
+                            last_p = p
+                    except (ValueError, IndexError):
+                        pass
+                elif line.startswith("MODEL_LOADED") or line.startswith("TRANSCRIBE_DONE"):
+                    if log:
+                        log(f"  ASR {line}")
+                elif line:
+                    other.append(line)
+        rc = proc.wait(timeout=7200)
+        if log:
+            log(f"  ASR rc={rc} {time.time()-t0:.1f}s")
+        if rc == 0 and os.path.exists(out_txt):
+            if other and log:
+                log(f"  ASR 其它输出 {len(other)} 行：{other[-3:]}")
+            return out_txt
+        detail = ("\n  ASR 输出：\n    " + "\n    ".join(other[-12:])) if other else ""
+        last_err = f"ASR 失败 rc={rc}{detail}"
+    raise RuntimeError(last_err)
 
 
 def download_video(cfg, url, out_tmpl, fmt, log=None, timeout=1800, progress_cb=None):
