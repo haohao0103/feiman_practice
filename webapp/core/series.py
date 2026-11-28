@@ -36,17 +36,27 @@ def parse_bvid(text):
     return None
 
 
-def fetch_view(bvid, timeout=20):
-    """拉单个视频的 view JSON。"""
-    req = urllib.request.Request(
-        VIEW_API.format(bvid),
-        headers={"User-Agent": UA, "Referer": "https://www.bilibili.com/"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = json.loads(r.read().decode("utf-8"))
-    if data.get("code") != 0:
-        raise RuntimeError(f"view API 返回 code={data.get('code')}: "
-                           f"{data.get('message')}")
-    return data.get("data") or {}
+def fetch_view(bvid, timeout=20, retries=3):
+    """拉单个视频的 view JSON。★ 会**重试** —— B 站接口偶发返回残缺数据
+    （实测某次 ugc_season 的 episodes 里 bvid 全空 → 选集过滤后为空 → 整批秒退）。
+    """
+    last = None
+    for i in range(retries):
+        req = urllib.request.Request(
+            VIEW_API.format(bvid),
+            headers={"User-Agent": UA, "Referer": "https://www.bilibili.com/"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            if data.get("code") != 0:
+                raise RuntimeError(f"view API 返回 code={data.get('code')}: "
+                                   f"{data.get('message')}")
+            return data.get("data") or {}
+        except Exception as e:
+            last = e
+            if i < retries - 1:
+                time.sleep(2)
+    raise RuntimeError(f"view API 连续 {retries} 次失败：{last}")
 
 
 def expand_series(text, log=None):
@@ -73,6 +83,7 @@ def expand_series(text, log=None):
                               "duration": dur, "section": "", "index": 1}]}
     episodes = []
     idx = 0
+    no_bvid = 0
     for sec in (season.get("sections") or []):
         sec_title = sec.get("title") or ""
         for ep in (sec.get("episodes") or []):
@@ -81,13 +92,21 @@ def expand_series(text, log=None):
             pages = ep.get("pages") or []
             if pages:
                 dur = pages[0].get("duration") or 0
+            bv = ep.get("bvid") or ""
+            if not bv:
+                # 兜底：用 arc/aid 构造（接口偶发缺 bvid → 选集过滤会全空）
+                no_bvid += 1
+                aid = ep.get("aid") or ep.get("arc")
+                bv = f"av{aid}" if aid else ""
             episodes.append({
-                "bvid": ep.get("bvid") or "",
+                "bvid": bv,
                 "title": ep.get("title") or "",
                 "duration": dur,
                 "section": sec_title,
                 "index": idx,
             })
+    if no_bvid and log:
+        log(f"  ⚠ 有 {no_bvid} 集没返回 BV 号（已用 aid 兜底）")
     owner = data.get("owner") or {}
     out = {"series_id": season.get("id"),
            "title": season.get("title") or "",

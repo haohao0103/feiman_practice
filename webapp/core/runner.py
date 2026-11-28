@@ -125,12 +125,21 @@ def run_series_to_script(cfg, tid, setp, log):
     episodes = info["episodes"]
     want = set(params.get("bvids") or [])
     if want:
-        episodes = [e for e in episodes if e["bvid"] in want]
+        picked = [e for e in episodes if e["bvid"] in want]
+        if not picked:
+            # ★ 报"选集没匹配上"并给出可核对的信息 —— 不能只说"没有可处理的分集"
+            #   （B 站接口偶发返回残缺数据时，这个错会让人以为是选集参数写错了）
+            sample = "、".join(e["bvid"] for e in episodes[:5])
+            raise ValueError(
+                f"选集未匹配到任何集（要 {len(want)} 个）。"
+                f"当前合集共 {len(episodes)} 集，前几个：{sample}。"
+                f"可能是 B 站接口刚返回了残缺数据 —— 直接重跑即可。")
+        episodes = picked
     limit = int(params.get("limit") or 0)
     if limit > 0:
         episodes = episodes[:limit]
     if not episodes:
-        raise ValueError("没有可处理的分集（选集/上限过滤后为空）")
+        raise ValueError("没有可处理的分集（limit 过滤后为空）")
     total = len(episodes)
     total_min = sum(e["duration"] for e in episodes) / 60
     log(f"  合集《{info['title']}》共 {info['total']} 集，本次处理 {total} 集"
