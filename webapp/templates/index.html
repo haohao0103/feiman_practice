@@ -98,6 +98,7 @@ pre{background:#f9fafb;border:1px solid var(--line);border-radius:8px;padding:14
     <div class="tab" data-tab="d">② 文档 → 讲课课件</div>
     <div class="tab" data-tab="b">③ 录屏 → 对账 → 改进稿</div>
     <div class="tab" data-tab="e">④ 练习追踪</div>
+    <div class="tab" data-tab="f">⑤ 合集批量</div>
     <div class="tab" data-tab="c">历史任务</div>
   </div>
 
@@ -146,6 +147,74 @@ pre{background:#f9fafb;border:1px solid var(--line);border-radius:8px;padding:14
         <div class="status"><span id="a_stage">等待中</span><span id="a_pct">0%</span></div>
         <div class="logbox" id="a_log"></div>
         <div id="a_out"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 能力 F：合集批量 ============ -->
+  <section id="tab-f" style="display:none">
+    <div class="card">
+      <h2>合集批量 → 逐集生成讲课课件</h2>
+      <div class="desc">填入<b>合集里任意一集</b>的视频地址，系统会自动展开整个合集，
+        列出全部分集（带时长），你勾选要处理的集，然后批量生成。
+        每集是独立子任务，产物按合集归到一个目录；<b>中断后重跑会自动跳过已完成的集</b>。</div>
+
+      <label>合集里任意一集的视频地址</label>
+      <div class="row">
+        <input type="text" id="f_url" style="flex:1"
+               placeholder="https://www.bilibili.com/video/BV1rXXfBiECa/">
+        <button id="f_expand" style="margin-left:8px">展开合集</button>
+      </div>
+      <div class="hint">展开不消耗 LLM（约 0.5 秒）。合集从 B 站接口直接读，绕开空间列表的风控。</div>
+
+      <div id="f_series" style="display:none;margin-top:16px">
+        <div id="f_info" class="desc"></div>
+        <div class="row" style="margin:10px 0">
+          <button class="ghost" id="f_all">全选</button>
+          <button class="ghost" id="f_none">全不选</button>
+          <button class="ghost" id="f_inv">反选</button>
+          <span class="hint" id="f_selinfo"></span>
+        </div>
+        <div style="max-height:300px;overflow:auto;border:1px solid var(--line);
+                    border-radius:var(--radius);padding:8px">
+          <table id="f_list"></table>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:18px">
+        <div>
+          <label>讲课风格</label>
+          <select id="f_style"></select>
+        </div>
+        <div>
+          <label>风格强度</label>
+          <select id="f_intensity">
+            <option value="1">1 · 轻度</option>
+            <option value="2">2 · 中度</option>
+            <option value="3" selected>3 · 重度</option>
+          </select>
+        </div>
+        <div>
+          <label>最多处理几集（0 = 不限）</label>
+          <input type="number" id="f_limit" value="0" min="0" style="width:120px">
+        </div>
+      </div>
+
+      <label>额外要求（可选，对每一集生效）</label>
+      <textarea id="f_notes" placeholder="例如：每集结尾都要留一个复盘动作"></textarea>
+
+      <div style="margin-top:18px">
+        <button id="f_go" disabled>开始批量生成</button>
+        <span class="hint" id="f_warn" style="margin-left:10px"></span>
+      </div>
+
+      <div class="resp" id="f_resp">
+        <ul class="steps" id="f_steps"></ul>
+        <div class="elapsed" id="f_elapsed">已运行 0s</div>
+        <div class="prog"><div id="f_bar"></div></div>
+        <div class="status"><span id="f_stage">等待中</span><span id="f_pct">0%</span></div>
+        <div class="logbox" id="f_log"></div>
+        <div id="f_out"></div>
       </div>
     </div>
   </section>
@@ -308,7 +377,7 @@ function showBaselineNote(){
 function gotoBWithBaseline(){
   $$('.tab').forEach(x => x.classList.remove('on'));
   $('.tab[data-tab="b"]').classList.add('on');
-  ['a','b','c','d','e'].forEach(k => $('#tab-'+k).style.display = (k==='b'?'':'none'));
+  ['a','b','c','d','e','f'].forEach(k => $('#tab-'+k).style.display = (k==='b'?'':'none'));
   carryBaseline(true);
   $('#tab-b').scrollIntoView();
 }
@@ -316,7 +385,7 @@ function gotoBWithBaseline(){
 $$('.tab').forEach(t => t.onclick = () => {
   $$('.tab').forEach(x => x.classList.remove('on'));
   t.classList.add('on');
-  ['a','b','c','d','e'].forEach(k => $('#tab-'+k).style.display = (k===t.dataset.tab?'':'none'));
+  ['a','b','c','d','e','f'].forEach(k => $('#tab-'+k).style.display = (k===t.dataset.tab?'':'none'));
   if (t.dataset.tab==='c') loadHistory();
   if (t.dataset.tab==='b') carryBaseline(false);   // 第一步有产出则自动带入对照稿
   if (t.dataset.tab==='e') loadPractice();
@@ -326,6 +395,7 @@ async function init(){
   const r = await fetch('/api/config'); CFG = await r.json();
   const opts = CFG.styles.map(s=>`<option value="${s.key}">${s.name} —— ${s.desc}</option>`).join('');
   $('#a_style').innerHTML = opts; $('#b_style').innerHTML = opts; $('#d_style').innerHTML = opts;
+  $('#f_style').innerHTML = opts;
   const b = $('#llmBadge');
   if (CFG.llm_ready){ b.textContent = 'LLM 已配置 · '+CFG.llm_model; b.className='badge ok'; }
   else { b.textContent = '未配置 LLM · 将输出素材包'; b.className='badge warn'; }
@@ -357,6 +427,7 @@ const STAGES = {
   doc_to_courseware: [["upload","接收文档"],["doc_read","读取文档"],["segment_outline","文档分段大纲"],
     ["gen_diagram","生成自制图"],["build_script","生成讲课稿"],["fact_check","核查纠错"],
     ["assemble","组装与PDF"],["self_check","稿子自检"]],
+  series_to_script: [["expand","展开合集"],["loop","逐集生成"]],
 };
 
 function renderSteps(prefix, kind, curStage){
@@ -467,6 +538,93 @@ $('#d_go').onclick = async () => {
 };
 
 function esc(s){ return (s||'').replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+// ───────────────── 能力F：合集批量 ─────────────────
+let SERIES = null;      // 展开后的合集数据
+function selBvids(){
+  return $$('#f_list input[type=checkbox]:checked').map(x=>x.value);
+}
+function refreshSelInfo(){
+  const n = selBvids().length;
+  const total = SERIES ? SERIES.episodes.length : 0;
+  const min = n ? Math.round(SERIES.episodes.filter(e=>selBvids().includes(e.bvid))
+              .reduce((s,e)=>s+e.duration,0)/60) : 0;
+  $('#f_selinfo').textContent = `已选 ${n}/${total} 集 · 源时长合计 ${min} 分钟`;
+  $('#f_go').disabled = !n;
+  // 粗估：单集成稿约 5~7 分钟（实测），提醒用户
+  $('#f_warn').textContent = n ? `预计耗时 ${Math.round(n*6)}~${Math.round(n*9)} 分钟（串行，每集约 6~9 分钟）` : '';
+}
+function renderSeriesList(){
+  const rows = SERIES.episodes.map(e=>{
+    const m = Math.floor(e.duration/60), sec = e.duration%60;
+    return `<tr><td style="width:28px"><input type="checkbox" value="${e.bvid}" checked></td>
+      <td style="width:34px;color:var(--sub)">${e.index}</td>
+      <td>${esc(e.title)}</td>
+      <td style="width:64px;color:var(--sub)">${m}:${String(sec).padStart(2,'0')}</td>
+      <td style="width:110px"><a href="https://www.bilibili.com/video/${e.bvid}"
+        target="_blank" style="color:var(--blue);text-decoration:none">${e.bvid}</a></td></tr>`;
+  }).join('');
+  $('#f_list').innerHTML = `<tr><th></th><th>#</th><th>标题</th><th>时长</th><th>BV号</th></tr>`+rows;
+  $$('#f_list input[type=checkbox]').forEach(c=>c.onchange = refreshSelInfo);
+  refreshSelInfo();
+}
+$('#f_expand').onclick = async () => {
+  const url = $('#f_url').value.trim();
+  if(!url){ alert('请填写合集里任意一集的视频地址'); return; }
+  $('#f_expand').disabled = true; $('#f_expand').textContent = '展开中…';
+  try{
+    const d = await (await fetch('/api/series?url='+encodeURIComponent(url))).json();
+    if(d.detail){ alert(d.detail); return; }
+    SERIES = d;
+    const totalMin = Math.round(d.episodes.reduce((s,e)=>s+e.duration,0)/60);
+    const secs = [...new Set(d.episodes.map(e=>e.section))].filter(Boolean);
+    $('#f_info').innerHTML = `合集《<b>${esc(d.title)}</b>》 · UP ${esc(d.owner)} ·
+      共 <b>${d.total}</b> 集 · 源时长合计 ${totalMin} 分钟${secs.length?(' · 分段：'+secs.join(' / ')):''}`;
+    $('#f_series').style.display = '';
+    renderSeriesList();
+  }catch(e){ alert('展开失败：'+e); }
+  finally{ $('#f_expand').disabled = false; $('#f_expand').textContent = '展开合集'; }
+};
+$('#f_all').onclick  = ()=>{ $$('#f_list input[type=checkbox]').forEach(c=>c.checked=true); refreshSelInfo(); };
+$('#f_none').onclick = ()=>{ $$('#f_list input[type=checkbox]').forEach(c=>c.checked=false); refreshSelInfo(); };
+$('#f_inv').onclick  = ()=>{ $$('#f_list input[type=checkbox]').forEach(c=>c.checked=!c.checked); refreshSelInfo(); };
+
+$('#f_go').onclick = async () => {
+  const url = $('#f_url').value.trim();
+  const bvids = selBvids();
+  if(!bvids.length){ alert('请先勾选要处理的集'); return; }
+  if(!confirm(`确认批量生成 ${bvids.length} 集？\n预计 ${Math.round(bvids.length*6)}~${Math.round(bvids.length*9)} 分钟，会持续调用 LLM。`)) return;
+  $('#f_resp').classList.add('on'); $('#f_log').textContent=''; $('#f_out').innerHTML='';
+  $('#f_go').disabled = true;
+  const r = await fetch('/api/series-to-script',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({url, style:$('#f_style').value, intensity:+$('#f_intensity').value,
+      notes:$('#f_notes').value, bvids, limit:+$('#f_limit').value})});
+  const j = await r.json();
+  if(!j.task_id){ $('#f_out').innerHTML='<div class="err">'+esc(JSON.stringify(j))+'</div>'; $('#f_go').disabled=false; return; }
+  renderSteps('f','series_to_script',null); startTimer('f');
+  poll(j.task_id,'f', t=>{ $('#f_go').disabled=false; renderF(t); });
+};
+
+function renderF(t){
+  const r = t.result || {};
+  if(!r.total_in_series && !r.selected){ $('#f_out').innerHTML=''; return; }
+  let h = `<div style="margin-top:10px"><b>批量完成</b> · 成功 ${r.done} · 失败 ${r.failed} · 跳过 ${r.skipped}
+    （共 ${r.selected} 集，合集共 ${r.total_in_series} 集）</div>`;
+  if(r.out_root) h += `<div class="hint">产物目录：${esc(r.out_root)}</div>`;
+  if((r.episodes||[]).length){
+    h += `<table><tr><th>#</th><th>标题</th><th>产物</th></tr>`+r.episodes.map(e=>
+      `<tr><td>${esc(e.bvid)}</td><td>${esc(e.title)}</td>
+       <td><a href="/api/file?path=${encodeURIComponent(e.dir)}/讲课稿.md" target="_blank">讲课稿.md</a></td></tr>`).join('')+`</table>`;
+  }
+  if((r.failed_items||[]).length){
+    h += `<div class="err" style="margin-top:8px"><b>失败 ${r.failed_items.length} 集</b><ul>`+
+      r.failed_items.map(f=>`<li>${esc(f.title)} —— ${esc((f.error||'').slice(0,120))}</li>`).join('')+`</ul></div>`;
+  }
+  if((r.skipped_items||[]).length){
+    h += `<div class="hint" style="margin-top:6px">跳过 ${r.skipped_items.length} 集（已有产物）</div>`;
+  }
+  $('#f_out').innerHTML = h;
+}
 
 function renderA(t){  const r = t.result || {};
   let h = '<h3 style="font-size:14px;margin:18px 0 8px">结果 · 你的逐字稿课件</h3>';

@@ -100,6 +100,106 @@ def normalize_bilibili_url(raw):
     return value, None
 
 
+def run_series_to_script(cfg, tid, setp, log):
+    """合集批量 → 逐集生成讲课课件（编排器，复用单集任务）。
+
+    设计要点：
+      - **每集是一个独立子任务**（video_to_script）→ 各集有自己的进度/日志/产物，
+        还能在"历史任务"里单独看；批量任务只做编排。
+      - **串行**：LLM 是共享配额，并发只会互相拖慢且更容易触发风控。
+      - **断点续跑**：已完成（产物目录已存在）的集直接跳过 → 中断后重跑不重复烧钱。
+      - **显式报出**：某集失败不吞，记进 failed 列表并在结果里给出。
+
+    params: {url, style, intensity, notes, bvids(可选选集), limit(可选上限)}
+    """
+    from . import jobs
+    from . import series as series_mod
+
+    params = jobs.get_task(cfg, tid)["params"]
+    task_dir = jobs.get_task(cfg, tid)["dir"]
+    os.makedirs(task_dir, exist_ok=True)
+
+    # ── 1 展开合集
+    jobs.stage_progress(cfg, tid, "expand", "展开合集", 0.0)
+    info = series_mod.expand_series(params.get("url", ""), log=log)
+    episodes = info["episodes"]
+    want = set(params.get("bvids") or [])
+    if want:
+        episodes = [e for e in episodes if e["bvid"] in want]
+    limit = int(params.get("limit") or 0)
+    if limit > 0:
+        episodes = episodes[:limit]
+    if not episodes:
+        raise ValueError("没有可处理的分集（选集/上限过滤后为空）")
+    total = len(episodes)
+    total_min = sum(e["duration"] for e in episodes) / 60
+    log(f"  合集《{info['title']}》共 {info['total']} 集，本次处理 {total} 集"
+        f"（源时长合计 {total_min:.0f} 分钟）")
+    out_root = os.path.join(cfg["outputs_dir"], f"合集_{info.get('series_id') or tid}")
+    os.makedirs(out_root, exist_ok=True)
+
+    # ── 2 逐集处理（串行）
+    done, failed, skipped = [], [], []
+    for i, ep in enumerate(episodes, 1):
+        title = ep["title"]
+        jobs.stage_progress(cfg, tid, "loop", f"[{i}/{total}] {title}", 0.0)
+        out_dir = os.path.join(out_root, f"{i:02d}_{ep['bvid']}")
+        if os.path.exists(os.path.join(out_dir, "讲课稿.md")):
+            skipped.append({"title": title, "bvid": ep["bvid"], "why": "已有产物，跳过"})
+            log(f"  [{i}/{total}] {title} → 已有产物，跳过")
+            jobs.stage_progress(cfg, tid, "loop", f"[{i}/{total}] {title}", 1.0)
+            continue
+        sub = jobs.create_task(cfg, "video_to_script", {
+            "url": f"https://www.bilibili.com/video/{ep['bvid']}",
+            "style": params.get("style", "zhangxuefeng"),
+            "intensity": int(params.get("intensity", 3)),
+            "notes": params.get("notes", ""),
+            "series_title": info.get("title", ""),
+            "series_index": i,
+        })
+        sub_tid = sub["id"]
+        # 产物挪到合集目录（保持与单集一致的目录名）
+        sub_out = os.path.join(cfg["outputs_dir"], f"课件_{sub_tid}")
+        # 等子任务跑完（串行）
+        last_note = ""
+        while True:
+            st = jobs.get_task(cfg, sub_tid)
+            if not st or st.get("status") in ("done", "failed"):
+                break
+            time.sleep(2)
+            if st.get("stage_label") and st["stage_label"] != last_note:
+                last_note = st["stage_label"]
+                jobs.stage_progress(cfg, tid, "loop",
+                                   f"[{i}/{total}] {title} · {last_note}", 0.0)
+        st = jobs.get_task(cfg, sub_tid) or {}
+        if st.get("status") == "done":
+            if os.path.isdir(sub_out):
+                shutil.move(sub_out, out_dir)
+            done.append({"title": title, "bvid": ep["bvid"],
+                         "dir": out_dir, "task_id": sub_tid})
+            log(f"  [{i}/{total}] {title} → ✓ {os.path.basename(out_dir)}")
+        else:
+            failed.append({"title": title, "bvid": ep["bvid"],
+                           "task_id": sub_tid,
+                           "error": str(st.get("error") or "")[:200]})
+            log(f"  [{i}/{total}] {title} → ✗ 失败：{str(st.get('error'))[:120]}")
+        jobs.stage_progress(cfg, tid, "loop", f"[{i}/{total}] {title}",
+                           round(i / total, 3))
+
+    jobs.stage_progress(cfg, tid, "loop", "完成", 1.0)
+    summary = {"series_title": info.get("title", ""),
+               "series_id": info.get("series_id"),
+               "total_in_series": info.get("total"),
+               "selected": total, "done": len(done), "failed": len(failed),
+               "skipped": len(skipped),
+               "out_root": out_root,
+               "episodes": done, "failed_items": failed,
+               "skipped_items": skipped}
+    log(f"  批量完成：成功 {len(done)} / 失败 {len(failed)} / 跳过 {len(skipped)}"
+        f" → {out_root}")
+    return summary
+
+
 def run_video_to_script(cfg, tid, setp, log):
     """B 站 URL → 标杆级讲课课件（自动化、通用化，等价项目强流水线）。
 

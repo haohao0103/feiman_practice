@@ -98,6 +98,38 @@ def api_video_to_script(req: ScriptReq):
 
 
 # ---------------------------------------------------------------- 链路 B
+@app.get("/api/series")
+def api_series(url: str):
+    """展开 B 站合集：任一集 URL → 全部分集清单（含时长）。
+
+    ★ 不消耗 LLM，0.5 秒返回 —— 可以先看清单再决定跑哪几集。
+    """
+    from webapp.core import series as series_mod
+    try:
+        info = series_mod.expand_series(url)
+    except Exception as e:
+        raise HTTPException(400, f"合集展开失败: {e}")
+    return info
+
+
+class SeriesReq(BaseModel):
+    url: str
+    style: str = "zhangxuefeng"
+    intensity: int = 3
+    notes: str = ""
+    bvids: list[str] = []          # 选集（空 = 全跑）
+    limit: int = 0                 # 上限（0 = 不限）
+
+
+@app.post("/api/series-to-script")
+def api_series_to_script(req: SeriesReq):
+    """合集批量生成课件（编排器：逐集建子任务，串行，可断点续跑）。"""
+    if req.style not in styles.PRESETS:
+        raise HTTPException(400, f"未知风格: {req.style}")
+    t = jobs.create_task(cfg, "series_to_script", req.model_dump())
+    return {"task_id": t["id"]}
+
+
 @app.post("/api/video-review")
 async def api_video_review(
     file: UploadFile = File(...),

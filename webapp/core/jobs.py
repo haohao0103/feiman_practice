@@ -218,6 +218,7 @@ def _run(cfg, tid):
             "video_to_script": "run_video_to_script",
             "video_review": "run_video_review",
             "doc_to_courseware": "run_doc_to_courseware",
+            "series_to_script": "run_series_to_script",
         }
         fn_name = _RUNNERS.get(_TASKS[tid]["kind"], "run_video_review")
         runner_fn = getattr(runner, fn_name)
