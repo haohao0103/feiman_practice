@@ -143,7 +143,11 @@ def run_series_to_script(cfg, tid, setp, log):
     for i, ep in enumerate(episodes, 1):
         title = ep["title"]
         jobs.stage_progress(cfg, tid, "loop", f"[{i}/{total}] {title}", 0.0)
-        out_dir = os.path.join(out_root, f"{i:02d}_{ep['bvid']}")
+        # 目录名必须用**合集原始序号**（ep["index"]），不能用批次内循环变量 i
+        # —— 否则分批跑（--count）时编号会与前一批撞车：
+        #   第1批处理的第7~10集被命名成 01_~04_，下一批按原始序号判"已完成"→ 全部误跳过。
+        idx_in_series = int(ep.get("index") or i)
+        out_dir = os.path.join(out_root, f"{idx_in_series:02d}_{ep['bvid']}")
         if os.path.exists(os.path.join(out_dir, "讲课稿.md")):
             skipped.append({"title": title, "bvid": ep["bvid"], "why": "已有产物，跳过"})
             log(f"  [{i}/{total}] {title} → 已有产物，跳过")
