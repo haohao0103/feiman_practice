@@ -118,6 +118,25 @@ docs/                    # 设计决策与踩坑记录
 
 ---
 
+## 合集批量（系列课一次做完）
+
+输入**合集里任意一集**的地址 → 自动展开整个系列 → 勾选要处理的集 → 逐集生成课件。
+
+```bash
+# CLI：列出某合集的全部内容（含每集时长）
+python3 scripts/list_series.py "https://www.bilibili.com/video/BV1rXXfBiECa/"
+```
+
+- Web 端：「⑤ 合集批量」tab（展开 → 勾选 → 批量生成）
+- API：`GET /api/series?url=...`（展开，0.5 秒、不耗 LLM）、`POST /api/series-to-script`（批量）
+- **每集是独立子任务**，产物归到 `outputs/合集_<合集ID>/<序号>_<BV号>/`
+- **断点续跑**：产物已存在就跳过 → 中断重跑不重复烧钱
+- 串行执行（LLM 共享配额），单集约 7.8 分钟
+
+**为什么不用 yt-dlp 列合集**（实测三条路）：
+空间列表被风控挡（352/412）、合集页静默失败；走 B 站 view API 的 `ugc_season` 字段
+一次拿到全部分集 + 时长。
+
 ## 质检与测试
 
 ```bash
@@ -132,6 +151,7 @@ python3 scripts/check_script_quality.py
 
 # 练习项目归组（标题微调不该让历史分数断档）
 python3 scripts/test_practice_grouping.py
+python3 scripts/test_series.py           # 合集展开（B站接口）
 
 # 端到端
 python3 scripts/test_web_e2e.py        # 视频全链路（真实 HTTP）
