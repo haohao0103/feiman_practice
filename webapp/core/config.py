@@ -138,7 +138,9 @@ DEFAULTS = {
     # ★ 各调用点的 token 预算 —— reasoning 模型"思考 token 计入 max_tokens"，
     #   给紧了就会 finish_reason='length' → content 空 → 看起来像"没话说"。
     #   经验值：思考占比 < 60% 才算宽裕（usage 日志里能看到占比）。
-    "outline_max_tokens": 16000,    # 大纲：20+ 段的 JSON
+    "outline_max_tokens": 24000,    # 大纲：20+ 段的 JSON（长转写那集会用满）
+    # ★ 大纲关思考：切分转写不需要长推理，而思考会烧掉 76% 预算 → 输出被截断
+    "outline_thinking": "off",
     "next_draft_max_tokens": 24000,  # 改进稿：整篇
     "repair_max_tokens": 16000,      # 外科式修补：几段文字（实测思考占 78%，余量要留够）
     "script_max_tokens": 20000,

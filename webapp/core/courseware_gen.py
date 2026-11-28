@@ -74,7 +74,12 @@ def segment_outline(cfg, transcript, duration_sec, log=None):
         raise RuntimeError("分段大纲 LLM 调用失败（双通道均不可用）")
     outline = _extract_json(raw)
     if not outline or "parts" not in outline:
-        raise RuntimeError("分段大纲 JSON 解析失败")
+        # ★ 失败必须带**原始输出**（不然又是一句查不出原因的"解析失败"）
+        tail = (raw or "")[-400:].replace("\n", " ")
+        head = (raw or "")[:200].replace("\n", " ")
+        raise RuntimeError(
+            f"分段大纲 JSON 解析失败（原文长度 {len(raw or '')}）。"
+            f"开头：{head!r} … 结尾：{tail!r}")
     return outline
 
 
