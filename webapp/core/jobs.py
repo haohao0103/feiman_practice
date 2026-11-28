@@ -24,6 +24,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 _LOCK = threading.Lock()
 _TASKS = {}          # task_id -> task dict（内存镜像）
+# 持有后台线程引用（防 GC 回收正在跑的线程）
+_THREADS = {}
 _STAGE_ORDER = {
     "video_to_script": [
         ("download", "下载视频"),
@@ -146,6 +148,11 @@ def create_task(cfg, kind, params):
         _write_state(cfg, task)
 
     th = threading.Thread(target=_run, args=(cfg, tid), daemon=True)
+    # ★ 必须**持有线程引用**（否则 CPython 的 GC 会在没有其它引用时回收 Thread 对象
+    #   → 正在跑的线程被中断 → "execution attempt 不存在或已关闭"）。
+    #   实测：独立后台进程跑批时必现（主线程 sleep 轮询 → GC 有机会回收）。
+    #   Web 服务里也可能踩到（低频）。
+    _THREADS[tid] = th
     th.start()
     return task
 
